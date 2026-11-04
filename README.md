@@ -30,6 +30,8 @@ text memory only.
 |---|---:|---:|---:|---:|---:|
 | Qwen2.5 PatchDiff + Qwen2.5 writer/QA (`v2`) | `0.9073798` | 236 | 1 / 60 | **36 / 60** | **60.00%** |
 | Qwen3.5 PatchDiff + Qwen3.5 writer/QA (`t1089`) | `1.0890907` | 197 | 7 / 60 | 29 / 60 | 48.33% |
+| Qwen3.5 `t1000`, flattened full-text QA | `1.0` | 362 | 2 / 60 | 33 / 60 | 55.00% |
+| **Qwen3.5 `t1000`, structured-JSON QA** | `1.0` | 362 | 2 / 60 | **43 / 60** | **71.67%** |
 
 The completed Qwen3.5 run is stored under:
 
@@ -55,8 +57,8 @@ The Qwen3.5 result is strongly associated with event recall:
 | More than 4 | 10 | 6 | 60.00% |
 
 Thus 36/60 videos do not receive exactly four events, and these videos account
-for most errors. A lower Qwen3.5 threshold of `1.0` is being evaluated in a
-separate output directory so the `t1089` result remains reproducible:
+for most errors. A lower Qwen3.5 threshold of `1.0` was evaluated in a separate
+output directory so the `t1089` result remains reproducible:
 
 ```text
 config:  configs/event_threshold_qwen35_t1000.json
@@ -64,11 +66,25 @@ output:  outputs/vsi_super_recall_stream_memory_qwen35_10mins_t1000_full
 log:     logs/qwen35_official_10mins_t1000_full.log
 ```
 
-Before semantic generation, replaying `1.0` over the saved frame-score streams
-predicts 362 candidates, 47/60 videos with at least four candidates, and two
-zero-event videos. These are candidate-count diagnostics, not the final `1.0`
-QA result; the row will be added to the completed table only after the new
-memory and QA validation finish.
+The completed run contains 362 detector events and 362 validated semantic
+events. It gives 47/60 videos at least four events and leaves two videos with no
+event. With the original flattened full-text memory prompt, QA scores 33/60
+(55.00%). Supplying the same selected events as compact ordered JSON scores
+43/60 (71.67%). No detection or semantic generation is repeated for this A/B:
+the model, questions, options, memory digest, and 362 source events are
+identical. Only the QA serialization changes.
+
+The structured view exposes `order`, `frame`, `time_seconds`, and nested
+`anomaly`, `placement`, and `context` objects. It deliberately excludes detector
+metadata, evidence paths, selected patch indices, raw model responses, and
+duplicated legacy fields. Compared with flattened text, JSON corrects 11
+previously wrong samples and regresses one. Accuracy is 37/47 (78.72%) for
+videos with at least four events and 6/13 (46.15%) below four events. The
+validated JSON QA artifacts are stored under:
+
+```text
+outputs/vsi_super_recall_stream_memory_qwen35_10mins_t1000_full/qa_structured_json
+```
 
 ## Validated Qwen2.5 + Qwen2.5 System
 

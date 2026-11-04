@@ -15,7 +15,11 @@ import torch
 import torch.distributed as dist
 from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
 
-from vsrtask.qa_event_selection import EventSelection, select_events
+from vsrtask.qa_event_selection import (
+    EventSelection,
+    format_structured_qa_memory,
+    select_events,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -52,11 +56,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--memory-view",
-        choices=("full", "vsr_compact", "vsr_hierarchical"),
+        choices=("full", "vsr_compact", "vsr_hierarchical", "structured_json"),
         default="full",
         help=(
             "full includes every field; vsr_compact exposes only anomaly and "
-            "placement; vsr_hierarchical keeps context as an explicit fallback."
+            "placement; vsr_hierarchical keeps context as an explicit fallback; "
+            "structured_json supplies the same core fields as compact JSON."
         ),
     )
     return parser.parse_args()
@@ -106,6 +111,8 @@ def format_counts(memory: dict[str, Any]) -> str:
 
 
 def format_memory(events: list[dict[str, Any]], memory_view: str) -> str:
+    if memory_view == "structured_json":
+        return format_structured_qa_memory(events)
     if not events:
         return "No anomaly events were written."
     lines = []
@@ -212,7 +219,8 @@ def build_prompt(
         "then compare its chronological locations with the options."
         + hierarchy_instruction
         + "\n\n"
-        f"Event memory:\n{format_memory(selection.events, memory_view)}\n\n"
+        f"Event memory{' JSON' if memory_view == 'structured_json' else ''}:\n"
+        f"{format_memory(selection.events, memory_view)}\n\n"
         f"Question:\n{str(row['question']).strip()}\n"
         f"Options:\n{options}\n\n"
         "Return only one option letter: A, B, C, or D."

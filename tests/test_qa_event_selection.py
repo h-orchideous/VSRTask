@@ -5,6 +5,7 @@ import unittest
 from vsrtask.qa_event_selection import (
     event_matches_entity,
     extract_query_entity,
+    structured_qa_memory,
     select_events,
 )
 
@@ -89,6 +90,40 @@ class QaEventSelectionTest(unittest.TestCase):
         self.assertEqual(
             selection.retrieval_fallback, "no_entity_match_use_threshold_events"
         )
+
+    def test_structured_qa_memory_excludes_raw_detector_fields(self) -> None:
+        source = event(30, 1.2, "Pikachu plush toy")
+        source["evidence"] = {"original_image": "/tmp/frame.jpg"}
+        source["episodic_memory"].update(
+            {
+                "anomaly": {
+                    "entity": "pikachu",
+                    "description": "yellow Pikachu toy",
+                    "count": 1,
+                },
+                "placement": {
+                    "relation": "inside",
+                    "anchor": "trash can",
+                    "text": "inside the trash can",
+                    "status": "direct",
+                },
+                "context": {
+                    "scene": "living room",
+                    "summary": "a sofa and trash can",
+                },
+                "raw_response": "unused generation trace",
+            }
+        )
+
+        payload = structured_qa_memory([source])
+
+        self.assertEqual(payload["events"][0]["order"], 1)
+        self.assertEqual(
+            payload["events"][0]["placement"]["text"],
+            "inside the trash can",
+        )
+        self.assertNotIn("evidence", payload["events"][0])
+        self.assertNotIn("raw_response", payload["events"][0])
 
 
 if __name__ == "__main__":

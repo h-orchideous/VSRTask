@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -57,6 +58,46 @@ class EventSelection:
     retrieved_event_count: int
     query_entity: str | None
     retrieval_fallback: str | None
+
+
+def structured_qa_memory(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build a compact, ordered JSON view without detector or prompt artifacts."""
+    records: list[dict[str, Any]] = []
+    for position, event in enumerate(events, start=1):
+        episodic = event.get("episodic_memory") or {}
+        anomaly = episodic.get("anomaly") or {}
+        placement = episodic.get("placement") or {}
+        context = episodic.get("context") or {}
+        records.append(
+            {
+                "order": position,
+                "frame": event.get("peak_frame"),
+                "time_seconds": event.get("peak_seconds"),
+                "anomaly": {
+                    "entity": anomaly.get("entity") or episodic.get("what"),
+                    "description": anomaly.get("description") or episodic.get("what"),
+                    "count": anomaly.get("count") or episodic.get("anomaly_count"),
+                },
+                "placement": {
+                    "relation": placement.get("relation"),
+                    "anchor": placement.get("anchor"),
+                    "text": placement.get("text") or episodic.get("where"),
+                    "status": placement.get("status"),
+                },
+                "context": {
+                    "scene": context.get("scene") or episodic.get("scene"),
+                    "summary": context.get("summary") or episodic.get("background"),
+                },
+            }
+        )
+    return {
+        "memory_type": "ordered_anomaly_events",
+        "events": records,
+    }
+
+
+def format_structured_qa_memory(events: list[dict[str, Any]]) -> str:
+    return json.dumps(structured_qa_memory(events), ensure_ascii=False, indent=2)
 
 
 def normalize_text(value: Any) -> str:
