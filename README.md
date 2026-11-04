@@ -17,6 +17,11 @@ threshold, training entry point, and official VSR entry point. Shared detector,
 data, and memory-schema implementations remain under `vsrtask/` and `scripts/`.
 Do not mix checkpoints, K/V caches, or thresholds across the two versions.
 
+The canonical end-to-end release is now **v4** under `pipelines/v4`. V4 uses
+Qwen3.5 throughout, threshold `1.0`, query-independent semantic memory writing,
+and compact structured-JSON QA. `v4` is a system release name; semantic event
+records still use schema version 3.
+
 ## Official 10-Minute Result Comparison
 
 The table below records completed end-to-end runs on the 60 samples in the
@@ -32,6 +37,9 @@ text memory only.
 | Qwen3.5 PatchDiff + Qwen3.5 writer/QA (`t1089`) | `1.0890907` | 197 | 7 / 60 | 29 / 60 | 48.33% |
 | Qwen3.5 `t1000`, flattened full-text QA | `1.0` | 362 | 2 / 60 | 33 / 60 | 55.00% |
 | **Qwen3.5 `t1000`, structured-JSON QA** | `1.0` | 362 | 2 / 60 | **43 / 60** | **71.67%** |
+
+The final row is the **v4** configuration and is the default for subsequent
+official VSR runs.
 
 The completed Qwen3.5 run is stored under:
 
@@ -85,6 +93,21 @@ validated JSON QA artifacts are stored under:
 ```text
 outputs/vsi_super_recall_stream_memory_qwen35_10mins_t1000_full/qa_structured_json
 ```
+
+Threshold `1.0` event-count and QA breakdown:
+
+| Events written for one video | Videos | JSON-QA correct | Accuracy |
+|---|---:|---:|---:|
+| 0 | 2 | 1 | 50.00% |
+| 1-3 | 11 | 5 | 45.45% |
+| Exactly 4 | 20 | 15 | 75.00% |
+| 5-8 | 22 | 19 | 86.36% |
+| More than 8 | 5 | 3 | 60.00% |
+
+Overall, videos with at least four events score 37/47 (78.72%), while videos
+below four score 6/13 (46.15%). Three outliers write 39, 37, and 33 events,
+showing that v4 improves recall but still needs burst/noise control in future
+versions.
 
 ## Validated Qwen2.5 + Qwen2.5 System
 

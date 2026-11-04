@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "threshold": 1.0,
-  "selection_rule": "fixed_threshold_official_vsr_ablation",
+  "selection_rule": "v4_fixed_operational_threshold",
   "reference_threshold": 1.0890907049179077,
   "reference_config": "configs/event_threshold_qwen35.json",
   "checkpoint": "/data1/ZhangHuayu/checkpoints/vsr_patch_diff_qwen35_1_377_epoch10_4gpu/checkpoint-10.pt",
@@ -10,5 +10,5 @@
     "top_fraction": 0.05,
     "aggregation": "mean_of_top_fraction_patch_scores"
   },
-  "experiment_scope": "Official VSI-SUPER-Recall 10mins threshold ablation. This threshold is lower than the training-distribution calibration threshold to improve event recall."
+  "experiment_scope": "V4 operational threshold selected after the official 10-minute threshold and QA-serialization ablations. It improves event recall relative to 1.0890907049179077 and is paired with structured_json QA."
 }

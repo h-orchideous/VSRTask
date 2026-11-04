@@ -3,6 +3,10 @@
 This pipeline keeps anomaly detection, semantic memory writing, and question
 answering as separate stages.
 
+The canonical system release is `pipelines/v4`. It uses Qwen3.5 K/V features,
+threshold `1.0`, semantic schema v3, and compact structured-JSON QA. The older
+Qwen2.5 and Qwen3.5 entry points remain available for reproducing ablations.
+
 The Qwen2.5-VL and Qwen3.5 experiments use separate entry files. They do not
 select a model implementation automatically:
 
@@ -14,7 +18,7 @@ select a model implementation automatically:
 
 ```text
 video stream
-  -> frozen Qwen2.5-VL K/V features
+  -> frozen model-matched Qwen2.5-VL or Qwen3.5 K/V features
   -> PatchDiff detector
   -> threshold-triggered event images
   -> Qwen2.5-VL or Qwen3.5 query-independent semantic writer
@@ -47,8 +51,9 @@ threshold remains an independent event. Temporal merging and Top-K selection
 are disabled because adjacent inserted frames can represent different ordered
 events and the event count is unknown at inference time. There is no default
 event-count cap; `MAX_MEMORY_EVENTS` is only an optional resource safeguard.
-New runs use `configs/event_threshold_balanced.json` by default. The recorded
-legacy baseline keeps its original threshold in its output metadata.
+Qwen2.5 baseline runs use `configs/event_threshold_balanced.json` by default.
+V4 uses `configs/event_threshold_qwen35_t1000.json`. Recorded legacy runs keep
+their original thresholds in their output metadata.
 
 ```json
 {
@@ -95,6 +100,16 @@ legacy baseline keeps its original threshold in its output metadata.
 ```
 
 ## Run
+
+Run the canonical v4 system:
+
+```bash
+DETECT_GPUS=0,1,2 SEMANTIC_GPUS=3 ./pipelines/v4/official_vsr.sh all
+```
+
+V4 defaults to `QA_MEMORY_VIEW=structured_json`. The evaluator reads each
+per-video memory file, projects all selected events into compact ordered JSON,
+and serializes that JSON in the final QA prompt with the question and options.
 
 Run the Qwen2.5-VL baseline first:
 

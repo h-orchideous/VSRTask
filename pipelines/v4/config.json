@@ -1,0 +1,13 @@
+{
+  "system_version": "v4",
+  "feature_backbone": "/data1/ZhangHuayu/models/Qwen3.5-9B",
+  "detector_checkpoint": "/data1/ZhangHuayu/checkpoints/vsr_patch_diff_qwen35_1_377_epoch10_4gpu/checkpoint-10.pt",
+  "threshold": 1.0,
+  "threshold_config": "/home/ZhangHuayu/Workspace/VSRTask/configs/event_threshold_qwen35_t1000.json",
+  "semantic_writer": "/data1/ZhangHuayu/models/Qwen3.5-9B",
+  "semantic_schema_version": 3,
+  "qa_model": "/data1/ZhangHuayu/models/Qwen3.5-9B",
+  "qa_memory_view": "structured_json",
+  "qa_event_retrieval": "all",
+  "official_10mins_accuracy": 0.7166666666666667
+}
