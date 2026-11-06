@@ -49,7 +49,6 @@ ENTITY_ALIASES = {
     "yellow parrot": ("yellow parrot", "parrot", "parrots"),
 }
 
-
 @dataclass(frozen=True)
 class EventSelection:
     events: list[dict[str, Any]]
@@ -98,6 +97,64 @@ def structured_qa_memory(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 def format_structured_qa_memory(events: list[dict[str, Any]]) -> str:
     return json.dumps(structured_qa_memory(events), ensure_ascii=False, indent=2)
+
+
+def _caption_fragment(value: Any) -> str:
+    return " ".join(str(value or "").strip().rstrip(". ").split())
+
+
+def _lower_initial(value: str) -> str:
+    if not value or not value[0].isalpha():
+        return value
+    return value[0].lower() + value[1:]
+
+
+def timestamped_caption_memory(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build one concise, deterministic caption for each detected event."""
+    captions: list[dict[str, Any]] = []
+    for event in events:
+        episodic = event.get("episodic_memory") or {}
+        anomaly = episodic.get("anomaly") or {}
+        placement = episodic.get("placement") or {}
+        context = episodic.get("context") or {}
+
+        entity = _caption_fragment(
+            anomaly.get("entity") or episodic.get("what") or "unknown anomaly"
+        )
+        location = _caption_fragment(
+            placement.get("text") or episodic.get("where")
+        )
+        scene = _caption_fragment(context.get("scene") or episodic.get("scene"))
+        count = anomaly.get("count")
+        if count is None:
+            count = episodic.get("anomaly_count", "unknown")
+
+        text = f"{entity} appears"
+        if location:
+            text += f" {_lower_initial(location)}"
+        if scene and normalize_text(scene) not in normalize_text(location):
+            text += f" in {_lower_initial(scene)}"
+        text += f"; count: {count}."
+
+        score = event.get("peak_score")
+        captions.append(
+            {
+                "frame": event.get("peak_frame"),
+                "time_seconds": event.get("peak_seconds"),
+                "score": round(float(score), 3) if score is not None else None,
+                "text": text,
+            }
+        )
+    return {
+        "memory_type": "timestamped_captions",
+        "captions": captions,
+    }
+
+
+def format_timestamped_caption_memory(events: list[dict[str, Any]]) -> str:
+    return json.dumps(
+        timestamped_caption_memory(events), ensure_ascii=False, indent=2
+    )
 
 
 def normalize_text(value: Any) -> str:

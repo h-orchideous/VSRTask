@@ -17,7 +17,9 @@ from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 from vsrtask.qa_event_selection import (
     EventSelection,
     format_structured_qa_memory,
+    format_timestamped_caption_memory,
     select_events,
+    timestamped_caption_memory,
 )
 
 
@@ -45,12 +47,19 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--memory-view",
-        choices=("full", "vsr_compact", "vsr_hierarchical", "structured_json"),
+        choices=(
+            "full",
+            "vsr_compact",
+            "vsr_hierarchical",
+            "structured_json",
+            "timestamped_captions",
+        ),
         default="full",
         help=(
             "full includes every field; vsr_compact exposes only anomaly and "
             "placement; vsr_hierarchical keeps context as an explicit fallback; "
-            "structured_json supplies the same core fields as compact JSON."
+            "structured_json supplies the same core fields as compact JSON; "
+            "timestamped_captions supplies one concise JSON caption per event."
         ),
     )
     return parser.parse_args()
@@ -79,6 +88,16 @@ def memory_path_for(memory_root: Path, video_path: str) -> Path:
     return memory_root / relative.parent / f"{relative.stem}.json"
 
 
+def timestamped_memory_path_for(output_dir: Path, video_path: str) -> Path:
+    relative = Path(video_path)
+    return (
+        output_dir
+        / "timestamped_memories"
+        / relative.parent
+        / f"{relative.stem}.json"
+    )
+
+
 def memory_set_digest(memory_root: Path) -> str:
     digest = hashlib.sha256()
     paths = sorted(memory_root.rglob("*.json"))
@@ -102,6 +121,8 @@ def format_counts(memory: dict[str, Any]) -> str:
 def format_memory(events: list[dict[str, Any]], memory_view: str) -> str:
     if memory_view == "structured_json":
         return format_structured_qa_memory(events)
+    if memory_view == "timestamped_captions":
+        return format_timestamped_caption_memory(events)
     if not events:
         return "No anomaly events were written."
     lines = []
@@ -208,7 +229,7 @@ def build_prompt(
         "then compare its chronological locations with the options."
         + hierarchy_instruction
         + "\n\n"
-        f"Event memory{' JSON' if memory_view == 'structured_json' else ''}:\n"
+        f"Event memory{' JSON' if memory_view in {'structured_json', 'timestamped_captions'} else ''}:\n"
         f"{format_memory(selection.events, memory_view)}\n\n"
         f"Question:\n{str(row['question']).strip()}\n"
         f"Options:\n{options}\n\n"
@@ -300,6 +321,21 @@ def main() -> int:
             score_threshold=args.event_score_threshold,
             retrieval=args.event_retrieval,
         )
+        rendered_memory_path = None
+        if args.memory_view == "timestamped_captions":
+            rendered_memory_path = timestamped_memory_path_for(
+                args.output_dir, str(row["video_path"])
+            )
+            rendered_memory_path.parent.mkdir(parents=True, exist_ok=True)
+            rendered_memory_path.write_text(
+                json.dumps(
+                    timestamped_caption_memory(selection.events),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         prompt = build_prompt(row, selection, args.memory_view)
         response = generate_answer(
             model, processor, prompt, device, args.max_new_tokens
@@ -317,6 +353,9 @@ def main() -> int:
             "query_entity": selection.query_entity,
             "retrieval_fallback": selection.retrieval_fallback,
             "memory_view": args.memory_view,
+            "rendered_memory_path": (
+                str(rendered_memory_path) if rendered_memory_path else None
+            ),
             "question": row["question"],
             "options": [str(option) for option in row["options"]],
             "target": target,
