@@ -9,5 +9,11 @@
   "qa_model": "/data1/ZhangHuayu/models/Qwen3.5-9B",
   "qa_memory_view": "structured_json",
   "qa_event_retrieval": "all",
-  "official_10mins_accuracy": 0.7166666666666667
+  "official_results": {
+    "10mins": {"correct": 43, "samples": 60, "accuracy": 0.7166666666666667, "events": 362},
+    "30mins": {"correct": 38, "samples": 60, "accuracy": 0.6333333333333333, "events": 638},
+    "60mins": {"correct": 32, "samples": 60, "accuracy": 0.5333333333333333, "events": 976},
+    "120mins": {"correct": 31, "samples": 60, "accuracy": 0.5166666666666667, "events": 1520},
+    "240mins": {"correct": 31, "samples": 60, "accuracy": 0.5166666666666667, "events": 3010}
+  }
 }
