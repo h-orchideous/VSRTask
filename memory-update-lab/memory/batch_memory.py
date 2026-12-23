@@ -1,5 +1,6 @@
 """One batch of independent visual comparisons, then one chronological text edit."""
 from itertools import islice
+from memory import videoledger_prompts
 from memory.bounded_memory import publish_batch
 
 from memory.memory_feedback import CLIP_FRAMES, DECISION_FORMAT, MEMORY_EDIT_RULES
@@ -85,6 +86,8 @@ def commit_group(model, memory, pending):
                  for row in rows]
     data = dict(memory_layout=LAYOUT, memory=memory.data, start=start, end=end, vlgrads=gradients)
     instruction = OPTIMIZER_PROMPT
+    if getattr(model, "prompt_version", "v2") == videoledger_prompts.VERSION:
+        instruction = videoledger_prompts.EDITOR + MEMORY_EDIT_RULES
     if not memory.data["scenes"]:
         instruction += "\n" + INITIAL_COVERAGE + "\nInitialize the global summary and scenes from the ordered evidence."
     decision = model.ask(instruction, data, template=DECISION_FORMAT,

@@ -17,6 +17,26 @@
 
 ## LongVideoBench 验证集
 
+### V2 和 V3 提示词对照
+
+默认 `--prompt-version v2` 保留原始提示词。用 `--prompt-version v3` 选择[新版提示词](memory/videoledger_prompts.py)。V3 参考 [VideoLedger 附录 A.1](https://arxiv.org/pdf/2612.22519#page=12) 的片段描述方法，把主体特征、相对位置、相邻动作、画面文字和同期字幕关联到具体时刻，并在整批写入时保留这些对应关系。两个版本共用视觉输入、JSON 结构、批次更新、压缩、冻结记忆 QA 和计分规则。程序拒绝跨提示词版本续跑。
+
+论文表 3 的无回看方案可查询独立的视觉和语音时间线。此实验仍限定一份有容量上限的场景记忆，问答阶段只读该记忆，不读取原视频、独立字幕或中间反馈。实验用于评估提示词的影响，与论文的完整系统和分数不可直接比较。
+
+以下命令在项目根目录执行。先用 `--smoke` 对照验证集前三条视频。另一个固定样本用种子 20261223 在 V2 已完成的视频中按四档时长各抽 4 条，排除前三条。抽样只用完成状态和时长。小样本结果会受已完成视频的选择偏差影响。
+
+```bash
+base=results/longvideobench/val753_qwen3.5-9b_awq4_vlgrad-v2_mem2964_1fps_sub_1223c
+new=results/longvideobench/paired16_v3_new
+python -u -m evaluation.evaluate_lvb --prompt-version v3 --gpus 0 1 \
+  --video-list evaluation/lvb_paired16_seed20261223.json --output "$new"
+python -m evaluation.paired_lvb --baseline "$base" --compare "$new"
+```
+
+配对工具核验采样时间、源帧、字幕、模型配置、题目、选项及答案，再按题统计两版准确率、新版改对题数和改错题数。输出在新版目录的 `paired.json`。历史 V2 基线由多次续跑组成，部分视频使用较早的生成约束。不同 GPU、运行负载和重试次数会影响速度，耗时只用于排查开销。
+
+### 运行与结果
+
 [评测入口](evaluation/evaluate_lvb.py) 只加载 `/data3/ZhangHuayu/datasets/LongVideoBench/lvb_val.json`。验证集包含 753 个视频、1,337 道题。先选空闲 GPU 和新的输出目录，在远端 tmux 中运行。加 `--smoke` 可单独检查清单中前三个视频。
 
 ```bash

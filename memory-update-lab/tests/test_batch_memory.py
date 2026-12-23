@@ -54,6 +54,24 @@ class FakeVLM:
 
 
 class GroupTest(unittest.TestCase):
+    def test_v3_changes_editor_prompt_without_changing_frozen_batch(self):
+        from memory import videoledger_prompts
+        from memory.batch_memory import OPTIMIZER_PROMPT
+        calls = []
+        for version in ("v2", "v3"):
+            model = FakeVLM()
+            model.prompt_version = version
+            memory = Memory()
+            pending = evaluate_group(model, memory, list(stream(256)))
+            with patch.object(model, "ask", wraps=model.ask) as invocation:
+                commit_group(model, memory, pending)
+                invocation.assert_called_once()
+                calls.append(invocation.call_args.args)
+        self.assertTrue(calls[0][0].startswith(OPTIMIZER_PROMPT))
+        self.assertTrue(calls[1][0].startswith(videoledger_prompts.EDITOR))
+        self.assertEqual(calls[0][1], calls[1][1])
+        self.assertEqual(len(calls[1][1]["vlgrads"]), 4)
+
     def test_initial_coverage_for_every_clip_and_batch(self):
         for start in (0, 64, 128, 192):
             for label in COVERAGE:

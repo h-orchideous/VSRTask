@@ -18,6 +18,7 @@ from evaluation.summarize_vsr import audit_batches, stage_times
 from inference.inference_options import InferenceOptions
 from memory.batch_memory import UPDATE_MODE
 from memory.memory_pipeline import LAYOUT
+from memory import videoledger_prompts
 
 
 def write(path, value):
@@ -47,6 +48,7 @@ def evaluate(model, key, info, questions, root, out, stop):
     if len(provenance) != len(times) or memory.last_frame != len(times) - 1:
         raise ValueError("Incomplete sampled timeline")
     saved = dict(video_id=key, video=str(video), metadata=info, fps=1, sampled=provenance,
+                 prompt_version=model.prompt_version,
                  model=str(model.options.model_path()), quantized_layers=model.quantized_layers,
                  inference=model.options.metadata(), update_mode=UPDATE_MODE, memory_layout=LAYOUT,
                  clips=clips, batches=batches, memory=memory.data, memory_tokens=model.count_tokens(memory.data))
@@ -69,18 +71,20 @@ def evaluate(model, key, info, questions, root, out, stop):
     if timing is None:
         raise ValueError("Missing timing")
     timing["wall_s"] = perf_counter() - started
-    write(out / f"{key}.qa.json", dict(video_id=key, answers=answers, timing=timing))
+    write(out / f"{key}.qa.json", dict(video_id=key, prompt_version=model.prompt_version,
+                                      answers=answers, timing=timing))
     return dict(video_id=key, status="scored", correct=sum(a["correct"] for a in answers),
                 questions=len(answers), frames=len(times), updates=len(batches), timing=timing)
 
 
-def worker(gpu, jobs, root, out, stop, options, counters, totals):
+def worker(gpu, jobs, root, out, stop, options, counters, totals, prompt_version):
     os.environ["CUDA_VISIBLE_DEVICES"] = gpu
     key = f"gpu-{gpu}"
     try:
         from evaluation.vsr_smoke import LocalModel, cv2
         cv2.setNumThreads(1)
         model = LocalModel(options.model_path(), options)
+        model.prompt_version = prompt_version
         log(f"GPU {gpu} ready, {model.quantized_layers} AWQ layers")
         for key, info, questions in jobs:
             if stop.is_set():
@@ -127,6 +131,8 @@ def audit_answers(key, answers, questions):
 def resume_scored(source, out, config, videos, questions):
     """Reuse only fully scored videos. Rebuild interrupted videos from frame zero."""
     previous = json.loads((source / "run.json").read_text())
+    if previous.get("prompt_version", "v2") != config.get("prompt_version", "v2"):
+        raise ValueError("Cannot resume with different prompt_version")
     for field in ("dataset", "split", "smoke", "question_ids", "fps", "subtitles", "model",
                   "inference", "update_mode", "qa_prompt"):
         if previous[field] != config[field]:
@@ -145,6 +151,8 @@ def resume_scored(source, out, config, videos, questions):
         qa = json.loads((source / f"{key}.qa.json").read_text())
         n = int(videos[key]["duration"])
         if (memory["video_id"] != key or qa["video_id"] != key or memory["metadata"] != videos[key]
+                or any(doc.get("prompt_version", "v2") != config.get("prompt_version", "v2")
+                       for doc in (memory, qa))
                 or any(memory[k] != config[k] for k in ("model", "fps", "inference", "update_mode"))
                 or memory["memory_layout"] != LAYOUT or len(memory["sampled"]) != n
                 or status["frames"] != n or memory["batches"][-1]["end"] != n - 1
@@ -196,7 +204,10 @@ def main():
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gpus", nargs="+", default=["0"])
-    parser.add_argument("--smoke", action="store_true")
+    select = parser.add_mutually_exclusive_group()
+    select.add_argument("--smoke", action="store_true")
+    select.add_argument("--video-list", type=Path, help="JSON array of unique validation video IDs")
+    parser.add_argument("--prompt-version", choices=("v2", videoledger_prompts.VERSION), default="v2")
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--resume-from", type=Path, help="Copy verified completed videos into a new run")
     InferenceOptions.add_arguments(parser)
@@ -213,10 +224,16 @@ def main():
     keys = list(videos)
     if args.smoke:
         keys = keys[:3]
+    if args.video_list:
+        keys = json.loads(args.video_list.read_text())
+        if (not isinstance(keys, list) or not keys or any(not isinstance(k, str) or k not in videos for k in keys)
+                or len(keys) != len(set(keys))):
+            parser.error("Expected a nonempty list of distinct validation video IDs")
     ids = [q["id"] for k in keys for q in questions[k]]
     options = InferenceOptions.from_args(args)
     out.mkdir(parents=True, exist_ok=False)
     config = dict(dataset=str(args.root), split="validation", smoke=args.smoke,
+                  prompt_version=args.prompt_version, video_ids=keys,
                   videos=len(keys), question_ids=ids, fps=1, subtitles=True,
                   model=str(options.model_path()), inference=options.metadata(),
                   update_mode=UPDATE_MODE, qa_prompt=QA_PROMPT, gpus=args.gpus,
@@ -245,7 +262,7 @@ def main():
     try:
         supervise([ctx.Process(target=worker, name=f"gpu-{gpu}",
                                args=(gpu, sorted(part, key=lambda job: order[job[0]]),
-                                     args.root, out, stop, options, counters, (len(keys), len(ids))))
+                                     args.root, out, stop, options, counters, (len(keys), len(ids)), args.prompt_version))
                    for gpu, part in zip(args.gpus, jobs) if part], stop)
     finally:
         summary = summarize(out, questions)

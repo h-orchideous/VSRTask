@@ -5,6 +5,7 @@ import unittest
 
 from evaluation.longvideobench import subtitle_map, validation, question_prompt
 from evaluation.evaluate_lvb import audit_answers, resume_scored, summarize, write
+from evaluation.paired_lvb import metrics
 from memory.memory_pipeline import empty_memory
 
 
@@ -23,6 +24,14 @@ class LongVideoBenchTest(unittest.TestCase):
             self.assertEqual(list(out.iterdir()), [])
             with self.assertRaisesRegex(ValueError, "different fps"):
                 resume_scored(source, out, dict(config, fps=2), {}, {})
+            with self.assertRaisesRegex(ValueError, "prompt_version"):
+                resume_scored(source, out, dict(config, prompt_version="v3"), {}, {})
+
+    def test_paired_gain_loss_and_wrong_to_wrong(self):
+        pairs = [("C","A"), ("B","A"), ("A","B"), ("B","C")]
+        report = metrics([dict(reference="A", v2=old, v3=new) for old, new in pairs])
+        self.assertEqual((report["gained"], report["lost"]), (2, 1))
+        self.assertEqual(report["delta_pp"], 25)
 
     def test_subtitle_offsets_and_no_duplicate_across_clips(self):
         lines = [dict(start="00:00:00.000", end="00:00:01.100", line="outside"),
