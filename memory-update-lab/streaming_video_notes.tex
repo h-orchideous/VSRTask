@@ -1,0 +1,106 @@
+% !TeX program = xelatex
+% !TeX encoding = UTF-8
+% 用法：搜索“单篇记录开始”，复制整段到文末的 \end{document} 之前。
+% 把 \hint{提示语} 整个替换为自己的正文。不需要的栏目可以直接删掉。
+% 用 XeLaTeX 编译两次以更新目录，或运行 tectonic streaming_video_notes.tex。
+\documentclass[UTF8,11pt,a4paper,fontset=fandol]{ctexart}
+\usepackage[left=24mm,right=24mm,top=25mm,bottom=24mm,headheight=23pt]{geometry}
+\usepackage{xcolor,fancyhdr,amsmath,graphicx}
+\usepackage[unicode,bookmarksnumbered]{hyperref}
+
+\definecolor{ink}{HTML}{192F44}
+\definecolor{accent}{HTML}{00756F}
+\definecolor{muted}{HTML}{53697A}
+\definecolor{rulegray}{HTML}{C2D4D6}
+\hypersetup{colorlinks=true,linkcolor=ink,urlcolor=accent,
+  pdftitle={Streaming Video 论文阅读笔记}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{2em}
+\linespread{1.15}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\bfseries\color{accent}STREAMING VIDEO}
+\fancyhead[R]{\small\sffamily\color{muted}流式视频理解\quad / \quad 论文阅读笔记}
+\fancyfoot[C]{\small\sffamily\color{muted}\thepage}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{rulegray}\leaders\hrule height .6pt\hfill}}
+\ctexset{section={format=\raggedright\sffamily\bfseries\LARGE\color{ink},
+  beforeskip=0pt,afterskip=8pt,number=\arabic{section},aftername=\quad}}
+\setcounter{tocdepth}{1}
+\newcommand{\hint}[1]{{\color{muted}#1}}
+\newcommand{\topic}[1]{\par\addvspace{12pt}%
+  {\large\sffamily\bfseries\color{accent}#1}\par\nobreak}
+\newcommand{\field}[1]{\par{\sffamily\bfseries #1}\quad\ignorespaces}
+
+% \paper{目录简称}{论文全名}{会议或期刊及年份}{阅读日期}{阅读状态}
+\newcommand{\paper}[5]{%
+  \clearpage
+  \section[#1 / #3]{#2}
+  {\small\sffamily\color{accent}#3\quad / \quad #4\quad / \quad #5}\par
+}
+
+\begin{document}
+\color{ink}
+{\sffamily\bfseries\Huge Streaming Video\par}
+{\sffamily\LARGE 流式视频理解论文阅读笔记\par}
+\vspace{8mm}
+
+% 目录由每条 \paper 自动生成。点击条目可跳转到对应论文。
+\renewcommand{\contentsname}{阅读索引}
+\tableofcontents
+
+\vspace{10mm}
+\topic{跨论文对比}
+% 按需填写。每篇复制一行，各列用 & 分隔，行末保留双反斜杠。
+{\small
+\renewcommand{\arraystretch}{1.55}
+\setlength{\tabcolsep}{0pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}p{.16\linewidth}p{.20\linewidth}p{.20\linewidth}p{.17\linewidth}p{.20\linewidth}}
+\hline
+\textbf{论文} & \textbf{可见信息} & \textbf{记忆机制} & \textbf{推理成本} & \textbf{关键结果} \\
+\hline
+\hint{简称} & \hint{提问与回看} & \hint{存储与淘汰} & \hint{延迟或显存} & \hint{指标与数值} \\
+\hline
+\end{tabular*}\par}
+\medskip
+\field{公平比较} \hint{哪些论文的采样帧率、记忆预算和评测设置一致？}
+\field{共同难点} \hint{哪些方法会漏掉短暂事件，或记住事件却丢失位置？}
+
+\topic{待阅读与待验证}
+\hint{记录下一篇要读的论文，以及希望从中找到答案的具体问题。}
+% 可使用 \begin{itemize} ... \item ... \end{itemize} 逐条添加。
+
+% ===================== 单篇记录开始 =====================
+\paper{论文简称}{论文完整标题}{会议 / 年份}{YYYY-MM-DD}{待阅读}
+% 状态可选：待阅读、粗读、精读、待复现、已复现。
+\field{作者} \hint{第一作者、团队或机构}
+\field{链接} \hint{论文、代码与项目主页}
+% 示例：\href{https://arxiv.org/abs/xxxx.xxxxx}{论文}\quad
+%       \href{https://github.com/owner/repo}{代码}
+\field{关键词} \hint{任务、核心机制、评测数据集}
+
+\topic{一句话总结}
+\hint{作者用什么方法解决了哪个问题？最有说服力的结果是什么？}
+
+\topic{流式任务设定}
+\field{输入与输出} \hint{视频时长、采样帧率、分块大小，以及何时需要输出答案。}
+\field{可见信息} \hint{观看时是否已知问题？能否回看原视频？是否使用未来帧？}
+
+\topic{方法与记忆机制}
+\field{处理流程} \hint{新帧到达后，模型如何编码、更新状态并生成回答？}
+\field{记忆策略} \hint{写入什么、淘汰什么、如何检索？记忆大小是否随时间增长？}
+% 需要时插入关键公式或自己的方法示意图：
+% \[ M_t = f(M_{t-1}, x_t) \]
+% \begin{center}\includegraphics[width=.85\linewidth]{method.pdf}\end{center}
+
+\topic{实验与证据}
+\field{关键结果} \hint{数据集、指标、基线与本文数值，标注原文表号或页码。}
+\field{运行成本} \hint{首答延迟、吞吐量、峰值显存与测试硬件。未报告的项目记为 NR。}
+\field{消融与局限} \hint{去掉哪个模块影响最大？在哪类视频或问题上仍会失败？}
+
+\topic{我的判断与下一步}
+\field{对 VSR 的启发} \hint{问题未知时，如何保留短暂异常事件及其空间位置？}
+\field{待验证想法} \hint{写出一个假设，说明要改变的变量、对照组和预期结果。}
+% ===================== 单篇记录结束 =====================
+
+\end{document}
