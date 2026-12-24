@@ -2,7 +2,8 @@
 from copy import copy
 from time import perf_counter
 
-from memory.memory_pipeline import LAYOUT, require_text
+from memory.memory_pipeline import LAYOUT, require_text, semantic_memory
+from memory import scene_subtitles, scene_timeline
 
 
 COMPRESSION_PROMPT = """Condense ordinary backgrounds in this video memory to fit the requested token budget.
@@ -221,12 +222,20 @@ def fit_memory(model, candidate, budget, start=0):
                               f"the {budget} token limit. Previous memory is intact.")
 
 
-def publish_batch(model, memory, decision, start, end, budget):
+def publish_batch(model, memory, decision, start, end, budget, *, subtitle_clips=(), timeline=None):
     """Stage an edit privately, publish only a verified candidate, and retain the old cursor on failure."""
     started = perf_counter()
     draft = copy(memory)
+    draft.data = semantic_memory(memory.data)
     ids = draft.update(decision, start, end)
     draft.data, stats = fit_memory(model, draft.data, budget, start)
+    if "layers" in decision:
+        draft.data = scene_subtitles.attach(memory.data, draft.data, subtitle_clips,
+                                           decision["scene_spans"], start, end)
+    elif timeline is not None:
+        draft.data = scene_timeline.attach(memory.data, draft.data, timeline, decision["scene_spans"])
+    elif subtitle_clips or "subtitles" in memory.data:
+        draft.data["subtitles"] = [*memory.data.get("subtitles", []), *subtitle_clips]
     if stats and stats["scenes"] and draft.last_event:
         events = draft.data["scenes"][draft.last_event["scene"]]["events"]
         if not any(e["id"] == draft.last_event["event_id"] for e in events):

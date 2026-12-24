@@ -12,13 +12,13 @@ from time import perf_counter, strftime
 import traceback
 
 from evaluation.evaluate_vsr_batch import supervise
-from evaluation.longvideobench import (ROOT, LETTERS, QA_PROMPT, answer, read_sampled,
-                                       validation)
+from evaluation.longvideobench import (ROOT, LETTERS, QA_PROMPT, VISUAL_QA, answer, read_sampled,
+                                       subtitle_cues, validation)
 from evaluation.summarize_vsr import audit_batches, stage_times
 from inference.inference_options import InferenceOptions
 from memory.batch_memory import UPDATE_MODE
-from memory.memory_pipeline import LAYOUT
-from memory import videoledger_prompts
+from memory.memory_pipeline import semantic_memory
+from memory import layered, scene_subtitles, scene_timeline, videoledger_prompts
 
 
 def write(path, value):
@@ -35,23 +35,34 @@ def evaluate(model, key, info, questions, root, out, stop):
     from evaluation.vsr_smoke import observe_video
 
     video = root / "videos" / info["video_path"]
-    subtitles = root / "subtitles" / info["subtitle_path"]
+    subtitles = root / "subtitles" / info["subtitle_path"] if "subtitle_path" in info else None
     times = range(int(info["duration"]))
     provenance = []
-    stream = read_sampled(video, subtitles, info, times, model.options, provenance)
+    # Keep the external transcript out of both visual generation and semantic editing.
+    independent = model.prompt_version == layered.VERSION
+    stream = read_sampled(video, None if independent else subtitles, info, times, model.options, provenance)
     checkpoint = out / f"{key}.partial.json"
     model.recovery_folder = out / "recovery" / key
     started = perf_counter()
+    subtitle_index = None
+    if independent and subtitles is not None:
+        subtitle_index = subtitle_cues(json.loads(subtitles.read_text()), info["starting_timestamp_for_subtitles"],
+                                       info["duration"], times)
     with (out / f"{key}.log").open("w") as handle, redirect_stdout(handle):
         memory, clips, batches = observe_video(video, model, checkpoint=checkpoint,
-                                              stop=stop, clip_stream=stream)
+                                              stop=stop, clip_stream=stream, subtitle_index=subtitle_index)
     if len(provenance) != len(times) or memory.last_frame != len(times) - 1:
         raise ValueError("Incomplete sampled timeline")
+    if subtitle_index is not None:
+        scene_subtitles.check_transcript(memory.data, subtitle_index)
     saved = dict(video_id=key, video=str(video), metadata=info, fps=1, sampled=provenance,
-                 prompt_version=model.prompt_version,
+                 prompt_version=model.prompt_version, uses_subtitles=subtitles is not None,
+                 visual_selection=layered.SELECTION if independent else None,
                  model=str(model.options.model_path()), quantized_layers=model.quantized_layers,
-                 inference=model.options.metadata(), update_mode=UPDATE_MODE, memory_layout=LAYOUT,
-                 clips=clips, batches=batches, memory=memory.data, memory_tokens=model.count_tokens(memory.data))
+                 inference=model.options.metadata(), update_mode=UPDATE_MODE,
+                 memory_layout=scene_timeline.layout(model.prompt_version),
+                 clips=clips, batches=batches, memory=memory.data, memory_tokens=model.count_tokens(memory.data),
+                 semantic_memory_tokens=model.count_tokens(semantic_memory(memory.data)))
     audit_batches(saved, len(times))
     write(out / f"{key}.memory.json", saved)
     checkpoint.unlink()
@@ -59,7 +70,8 @@ def evaluate(model, key, info, questions, root, out, stop):
     for row in questions:
         if stop.is_set():
             raise InterruptedError("Stopped before QA")
-        result = answer(model, memory.data, row["question"], row["candidates"], 1)
+        result = answer(model, memory.data, row["question"], row["candidates"], 1,
+                        instruction=VISUAL_QA if subtitles is None else None)
         reference = LETTERS[row["correct_choice"]]
         answers.append(dict(id=row["id"], question=row["question"], candidates=row["candidates"],
                             category=row["question_category"], duration_group=row["duration_group"],
@@ -137,6 +149,10 @@ def resume_scored(source, out, config, videos, questions):
                   "inference", "update_mode", "qa_prompt"):
         if previous[field] != config[field]:
             raise ValueError(f"Cannot resume with different {field}")
+    if previous.get("memory_layout") != config.get("memory_layout"):
+        raise ValueError("Cannot resume with different memory_layout")
+    if previous.get("visual_selection") != config.get("visual_selection"):
+        raise ValueError("Cannot resume with different visual_selection")
     scored, failed = set(), set()
     for path in source.glob("*.status.json"):
         status = json.loads(path.read_text())
@@ -151,16 +167,20 @@ def resume_scored(source, out, config, videos, questions):
         qa = json.loads((source / f"{key}.qa.json").read_text())
         n = int(videos[key]["duration"])
         if (memory["video_id"] != key or qa["video_id"] != key or memory["metadata"] != videos[key]
+                or memory.get("uses_subtitles", True) != config["subtitles"]
+                or memory.get("visual_selection") != config.get("visual_selection")
                 or any(doc.get("prompt_version", "v2") != config.get("prompt_version", "v2")
                        for doc in (memory, qa))
                 or any(memory[k] != config[k] for k in ("model", "fps", "inference", "update_mode"))
-                or memory["memory_layout"] != LAYOUT or len(memory["sampled"]) != n
+                or memory["memory_layout"] != scene_timeline.layout(config.get("prompt_version")) or len(memory["sampled"]) != n
                 or status["frames"] != n or memory["batches"][-1]["end"] != n - 1
                 or status["updates"] != len(memory["batches"]) or qa["timing"] != status["timing"]
                 or status["questions"] != len(qa["answers"])
                 or status["correct"] != sum(a["correct"] for a in qa["answers"])):
             raise ValueError(f"Inconsistent saved video {key}")
         audit_batches(memory, n)
+        if config.get("prompt_version") == layered.VERSION:
+            layered.check_saved_batches(memory["batches"])
         audit_answers(key, qa["answers"], questions[key])
         scored.add(key)
     for key in scored:
@@ -185,7 +205,8 @@ def summarize(out, questions=None):
     if len(ids) != len(rows) or not ids.issubset(config["question_ids"]):
         raise ValueError("Duplicate or unexpected QA result")
     correct = sum(a["correct"] for a in rows)
-    result = dict(complete=not failed and len(done) == config["videos"] and len(ids) == len(config["question_ids"]),
+    result = dict(subtitles=config.get("subtitles", True),
+                  complete=not failed and len(done) == config["videos"] and len(ids) == len(config["question_ids"]),
                   videos=len(done), total_videos=config["videos"], scored=len(rows),
                   total_questions=len(config["question_ids"]), correct=correct, failed=failed,
                   accuracy=correct / len(rows) if rows else None)
@@ -207,8 +228,11 @@ def main():
     select = parser.add_mutually_exclusive_group()
     select.add_argument("--smoke", action="store_true")
     select.add_argument("--video-list", type=Path, help="JSON array of unique validation video IDs")
-    parser.add_argument("--prompt-version", choices=("v2", videoledger_prompts.VERSION), default="v2")
+    parser.add_argument("--prompt-version", choices=("v2", videoledger_prompts.VERSION, *scene_timeline.VERSIONS),
+                        default=layered.VERSION, help="Memory prompt and format (default: v5)")
     parser.add_argument("--status", action="store_true")
+    parser.add_argument("--no-subtitles", dest="subtitles", action="store_false",
+                        help="Use video frames only. Do not read external subtitles or use their timing.")
     parser.add_argument("--resume-from", type=Path, help="Copy verified completed videos into a new run")
     InferenceOptions.add_arguments(parser)
     args = parser.parse_args()
@@ -218,32 +242,39 @@ def main():
         return
     if len(set(args.gpus)) != len(args.gpus):
         parser.error("Duplicate GPU")
-    videos, questions = validation(args.root)
-    if len(videos) != 753 or sum(map(len, questions.values())) != 1337:
-        parser.error("Incomplete LongVideoBench validation manifest")
-    keys = list(videos)
-    if args.smoke:
-        keys = keys[:3]
+    keys = None
     if args.video_list:
         keys = json.loads(args.video_list.read_text())
-        if (not isinstance(keys, list) or not keys or any(not isinstance(k, str) or k not in videos for k in keys)
+        if (not isinstance(keys, list) or not keys or any(not isinstance(k, str) for k in keys)
                 or len(keys) != len(set(keys))):
             parser.error("Expected a nonempty list of distinct validation video IDs")
+    try:
+        videos, questions = validation(args.root, subtitles=args.subtitles, media_ids=keys)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if len(videos) != 753 or sum(map(len, questions.values())) != 1337:
+        parser.error("Incomplete LongVideoBench validation manifest")
+    if keys is None:
+        keys = list(videos)[:3] if args.smoke else list(videos)
     ids = [q["id"] for k in keys for q in questions[k]]
     options = InferenceOptions.from_args(args)
     out.mkdir(parents=True, exist_ok=False)
+    qa_prompts = {scene_timeline.VERSION: scene_timeline.QA, layered.VERSION: scene_subtitles.QA}
     config = dict(dataset=str(args.root), split="validation", smoke=args.smoke,
                   prompt_version=args.prompt_version, video_ids=keys,
-                  videos=len(keys), question_ids=ids, fps=1, subtitles=True,
+                  videos=len(keys), question_ids=ids, fps=1, subtitles=args.subtitles,
                   model=str(options.model_path()), inference=options.metadata(),
-                  update_mode=UPDATE_MODE, qa_prompt=QA_PROMPT, gpus=args.gpus,
+                  update_mode=UPDATE_MODE, gpus=args.gpus,
+                  qa_prompt=qa_prompts.get(args.prompt_version, QA_PROMPT) if args.subtitles else VISUAL_QA,
+                  memory_layout=scene_timeline.layout(args.prompt_version),
+                  visual_selection=layered.SELECTION if args.prompt_version == layered.VERSION else None,
                   decoder="effective_scene_edit_v2", compression="background_caption_fallback_v1")
     reused, failed = set(), set()
     if args.resume_from:
         reused, failed = resume_scored(args.resume_from, out, config, videos, questions)
         config.update(resumed_from=str(args.resume_from.resolve()), reused_videos=sorted(reused))
     write(out / "run.json", config)
-    log(f"validation videos={len(keys)} questions={len(ids)} gpus={args.gpus} 1fps + subtitles {options}")
+    log(f"validation videos={len(keys)} questions={len(ids)} gpus={args.gpus} 1fps subtitles={args.subtitles} {options}")
     ctx = mp.get_context("spawn")
     stop, counters = ctx.Event(), ctx.Array("i", 3)
     if reused:

@@ -2,7 +2,7 @@
 
 CLIP_FRAMES = 64
 
-MEMORY_EDIT_RULES = """Maintain ONE evolving memory of the whole video. A clip boundary is not an event boundary.
+_EDIT_RULES = """Maintain ONE evolving memory of the whole video. A clip boundary is not an event boundary.
 Return a decision, a specific comparison, and the edits needed to that memory. Omitted records
 are preserved automatically. Do not list everything visible again.
 This is the only viewing. Use the absolute frames cited in the evidence.
@@ -40,7 +40,7 @@ Compare across levels:
 Choose one coverage label for the clip:
 FULLY_COVERED: no meaningful new information, including an unchanged revisit.
 CONFLICT: only ambiguous or conflicting evidence with no reliable update.
-For either, return global_summary="", scenes={} and change_log=[].
+For either, return global_summary="", scenes={}.
 PARTIALLY_COVERED: some information is already recorded, but specific facts need updating.
 NOT_COVERED: initial memory or a substantially new situation.
 For either update label, explain what is missing or changed and include the actual edits
@@ -58,17 +58,23 @@ Include event_id only for an explicit link to an event edited in the SAME scene 
 Omit event_id for standalone evidence. Never invent an event to attach an observation.
 Use only CURRENT evidence frames in start_frame, end_frame and frame. The program preserves the original start of a revised event.
 Use unique IDs within each scene. Every linked observation must fall within its event interval.
-In change_log describe only confirmed changes with their evidence frame. Return [] if none."""
+"""
+MEMORY_EDIT_RULES = (_EDIT_RULES.replace("scenes={}.", "scenes={} and change_log=[].") +
+                     "In change_log describe only confirmed changes with their evidence frame. Return [] if none.")
+TIMELINE_EDIT_RULES = _EDIT_RULES
 
-DECISION_FORMAT = """{"coverage":"LABEL","reason":"specific comparison with previous memory",
+DECISION_HEAD = """{"coverage":"LABEL","reason":"specific comparison with previous memory",
 "global_summary":"complete revised whole-video overview or empty string",
-"change_log":[{"frame":INTEGER,"change":"confirmed change compared with previous memory"}],
-"scenes":{"scene name":{"description":"new or corrected layout, otherwise empty string",
+"""
+CHANGE_FIELD = """"change_log":[{"frame":INTEGER,"change":"confirmed change compared with previous memory"}],
+"""
+SCENE_FIELD = """"scenes":{"scene name":{"description":"new or corrected layout, otherwise empty string",
 "events":[{"id":"e0","start_frame":INTEGER,"end_frame":INTEGER,"event":"what happens",
 "phases":{"phase name":{"start_frame":INTEGER,"end_frame":INTEGER,"summary":"subevent"}}}],
 "entities":{"stable entity key":{"description":"identity and appearance or empty string","observations":[
 {"frame":INTEGER,"event_id":"e0","aspect":"location",
-"relation":"on","reference":"landmark"}]}}}}}
+"relation":"on","reference":"landmark"}]}}}}"""
+DECISION_FORMAT = DECISION_HEAD + CHANGE_FIELD + SCENE_FIELD + """}
 Replace name placeholders with stable names. Use absolute integer frames within [start, end].
 Use one scene entry per place and one entity entry per instance per scene. Use one event entry per episode. For location give the spatial relation and landmark. For state, action or interaction
 use that word for both aspect and relation, with the observed value as reference.

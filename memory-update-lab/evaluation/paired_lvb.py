@@ -16,7 +16,8 @@ def read(path):
 
 def sample(source, per_group, seed):
     """Select only on completion and duration, without inspecting outcomes."""
-    videos, questions = validation(Path(read(source / "run.json")["dataset"]))
+    config = read(source / "run.json")
+    videos, questions = validation(Path(config["dataset"]), subtitles=config["subtitles"])
     if per_group < 1:
         raise ValueError("Expected a positive number of videos per duration group")
     available = {k for k in list(videos)[3:] if (source / f"{k}.status.json").is_file()
@@ -45,7 +46,7 @@ def compare(source, target):
     for key in ("dataset", "split", "fps", "subtitles", "model", "inference", "update_mode", "qa_prompt"):
         if configs[0][key] != configs[1][key]:
             raise ValueError(f"Unmatched {key}")
-    videos, questions = validation(Path(configs[0]["dataset"]))
+    videos, questions = validation(Path(configs[0]["dataset"]), subtitles=configs[0]["subtitles"])
     keys = configs[1]["video_ids"]
     if len(set(keys)) != len(keys) or not keys:
         raise ValueError("Expected unique videos")
@@ -59,15 +60,15 @@ def compare(source, target):
             if (status["status"] != "scored" or any(doc["video_id"] != key for doc in (status, qa, memory))
                     or any(doc.get("prompt_version", "v2") != version for doc in (memory, qa))
                     or memory["metadata"] != videos[key] or memory["inference"] != configs[0]["inference"]
-                    or memory["model"] != configs[0]["model"]):
+                    or memory["update_mode"] != configs[0]["update_mode"] or memory["model"] != configs[0]["model"]):
                 raise ValueError(f"Invalid or incomplete {version} result for {key}")
             audit_batches(memory, int(videos[key]["duration"]))
             audit_answers(key, qa["answers"], questions[key])
             pair.append(qa["answers"])
-            samples.append(memory["sampled"])
+            samples.append((memory["sampled"], memory["memory"].get("subtitles")))
             timing[version] = dict(tokens=memory["memory_tokens"], total_s=status["timing"]["total_s"],
                                    retry_s=status["timing"]["retry_s"])
-        if samples[0] != samples[1] or len(samples[0]) != int(videos[key]["duration"]):
+        if samples[0] != samples[1] or len(samples[0][0]) != int(videos[key]["duration"]):
             raise ValueError(f"Different sampled frames or subtitles in {key}")
         timings.append(timing)
         for old, new in zip(*pair):

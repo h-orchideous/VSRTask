@@ -5,6 +5,7 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -97,11 +98,37 @@ class GroupTest(unittest.TestCase):
 
     def test_partial_groups_and_short_last_clip(self):
         groups = list(clip_groups(stream(665), 4))
-        self.assertEqual([len(g) for g in groups], [4,4,3])
+        self.assertEqual([len(g) for g in groups], [1,4,4,2])
         self.assertEqual(len(groups[-1][-1][1]), 25)
         self.assertEqual(list(clip_groups([], 4)), [])
         with self.assertRaises(ValueError):
             InferenceOptions(batch_size=0)
+
+    def test_first_commit_and_subtitles_even_on_covered_clip(self):
+        model, memory = FakeVLM(), Memory()
+        def video():
+            for start, _, seconds in stream(285):
+                if start:
+                    self.assertEqual(memory.data["global_summary"], "table")
+                cue = dict(start_s=start, end_s=start+.1, text="line " + str(start))
+                images = [SimpleNamespace(info={"subtitle_cues": [cue]})]
+                images.extend(SimpleNamespace(info={"subtitle_cues": []}) for _ in range(min(64, 285-start)-1))
+                yield start, images, seconds
+
+        with patch.object(model, "evaluate_clips", wraps=model.evaluate_clips) as visual:
+            for group in clip_groups(video(), 4):
+                pending = evaluate_group(model, memory, group)
+                self.assertNotIn("subtitles", visual.call_args.args[1])
+                batch = commit_group(model, memory, json.loads(json.dumps(pending)))
+                self.assertNotIn("subtitles", model.edits[-1]["memory"])
+                self.assertEqual(batch["subtitle_count"], len(group))
+                if batch["start"] == 0:
+                    self.assertEqual(batch["summary_update"], "table")
+                    self.assertEqual(len(memory.data["subtitles"]), 1)
+        self.assertEqual(model.visual, [(1,""),(4,"table")])
+        self.assertEqual(batch["outcome"], "skipped")
+        self.assertEqual([s["cues"][0]["start_s"] for s in memory.data["subtitles"]], [0,64,128,192,256])
+        self.assertEqual(batch["compression"]["after_tokens"], model.count_tokens(model.edits[-1]["memory"]))
 
     def test_clip_evidence_is_local_even_when_covered(self):
         data = dict(schema="gradient", start=64, end=127, memory={"scenes":{"room":{"events":[]}}})
@@ -137,21 +164,21 @@ class StreamTest(unittest.TestCase):
             path = Path(folder)/"0.partial.json"
             model = FakeVLM()
             mem, clips, batches = self.run_video(model, path, 665)
-            self.assertEqual(model.visual, [(4,""),(4,"table"),(3,"table")])
-            self.assertEqual(len(model.edits), 3)
-            self.assertEqual([b["size"] for b in batches], [4,4,3])
-            self.assertEqual([b["outcome"] for b in batches], ["committed","skipped","skipped"])
-            self.assertEqual([g["start"] for g in model.edits[1]["vlgrads"]], [256,320,384,448])
+            self.assertEqual(model.visual, [(1,""),(4,"table"),(4,"table"),(2,"table")])
+            self.assertEqual(len(model.edits), 4)
+            self.assertEqual([b["size"] for b in batches], [1,4,4,2])
+            self.assertEqual([b["outcome"] for b in batches], ["committed","skipped","skipped","skipped"])
+            self.assertEqual([g["start"] for g in model.edits[1]["vlgrads"]], [64,128,192,256])
             self.assertEqual(model.edits[0]["memory"], empty_memory())
             self.assertEqual(mem.last_frame, 664)
             saved = json.loads(path.read_text())
             self.assertIsNone(saved["pending_batch"])
             summary = summarize(path.parent, [(path.with_name("0.mp4"), 665)])
-            self.assertEqual((summary["clips_completed"], summary["batches_completed"]), (11, 3))
+            self.assertEqual((summary["clips_completed"], summary["batches_completed"]), (11, 4))
             t = stage_times(dict(saved, qa_timing=times(1)))
-            self.assertEqual(t["generation_s"], 6)
+            self.assertEqual(t["generation_s"], 8)
             self.assertEqual(t["read_s"], 11)
-            self.assertAlmostEqual(t["update_s"], 18+t["local_write_s"])
+            self.assertAlmostEqual(t["update_s"], 24+t["local_write_s"])
             saved["batches"][0]["size"] = 2
             with self.assertRaises(ValueError):
                 audit_batches(saved, 665)
@@ -166,11 +193,11 @@ class StreamTest(unittest.TestCase):
             snapshot = json.loads(path.read_text())
             self.assertEqual(snapshot["last_frame"], -1)
             self.assertEqual(snapshot["memory"], empty_memory())
-            self.assertEqual(len(snapshot["pending_batch"]["clips"]), 4)
+            self.assertEqual(len(snapshot["pending_batch"]["clips"]), 1)
             model = FakeVLM()
             mem, clips, batches = self.run_video(model, path, 257, path)
-            self.assertEqual(model.visual, [(1, "table")])
-            self.assertEqual([b["size"] for b in batches], [4,1])
+            self.assertEqual(model.visual, [(4, "table")])
+            self.assertEqual([b["size"] for b in batches], [1,4])
             self.assertEqual(mem.last_frame, 256)
             self.assertEqual(len(clips), 5)
             model = FakeVLM()

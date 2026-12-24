@@ -7,6 +7,7 @@ from pathlib import Path
 from profiling.generation_timing import phase_summary
 from memory.batch_memory import UPDATE_MODE, validate_gradients
 from memory.memory_pipeline import LAYOUT
+from memory import scene_timeline
 
 
 def read(path):
@@ -39,9 +40,24 @@ def stage_times(qa):
 def audit_batches(saved, total_frames):
     size = saved["inference"]["batch_size"]
     rows = saved["clips"]
+    subtitles = None
+    if saved.get("uses_subtitles") is False and (
+            "subtitles" in saved["memory"] or any(b.get("subtitle_count") for b in saved["batches"])):
+        raise ValueError("External subtitles in a video-only evaluation")
+    if saved.get("prompt_version") in scene_timeline.VERSIONS:
+        scene_timeline.audit(saved)
+    elif saved.get("update_mode") == UPDATE_MODE and "sampled" in saved and saved.get("uses_subtitles", True):
+        subtitles = saved["memory"].get("subtitles", [])
+        if [(c["start_frame"], c["end_frame"]) for c in subtitles] != [(r["start"], r["end"]) for r in rows]:
+            raise ValueError("Subtitle clips do not match the sampled timeline")
     cursor = 0
     for batch in saved["batches"]:
-        group = rows[cursor:cursor + size]
+        expected = 1 if cursor == 0 and saved.get("update_mode") == UPDATE_MODE else size
+        group = rows[cursor:cursor + expected]
+        if subtitles is not None:
+            count = sum(len(s["cues"]) for s in subtitles[cursor:cursor + expected])
+            if count != batch["subtitle_count"]:
+                raise ValueError("Subtitle count differs from committed batch")
         budget = saved["inference"].get("memory_token_budget")
         if budget:
             compression = batch.get("compression") or {}
@@ -51,11 +67,11 @@ def audit_batches(saved, total_frames):
                 raise ValueError("Inconsistent batch memory token budget")
         if (not group or batch["size"] != len(group) or batch["start"] != group[0]["start"]
                 or batch["end"] != group[-1]["end"] or batch["outcome"] not in ("committed", "skipped")
-                or (len(group) < size and batch["end"] != total_frames - 1)
+                or (len(group) < expected and batch["end"] != total_frames - 1)
                 or batch["evaluator"]["batch_size"] != len(group)
                 or batch["optimizer"]["batch_size"] != 1 or batch["optimizer"]["vision_encode_s"] != 0):
             raise ValueError("Inconsistent visual batch or optimizer call")
-        initial = cursor == 0 and saved.get("update_mode") == UPDATE_MODE
+        initial = cursor == 0 and saved.get("update_mode") in (UPDATE_MODE, "batched_vlgrad_v2")
         validate_gradients(group, batch["start"], scenes={} if initial else None)
         if initial and batch["coverage"] != "NOT_COVERED":
             raise ValueError("First batch must initialize empty memory with NOT_COVERED")
@@ -63,7 +79,7 @@ def audit_batches(saved, total_frames):
     if cursor != len(rows):
         raise ValueError("Uncommitted clips included in completed batches")
     if saved["inference"].get("memory_token_budget") and "memory_tokens" in saved:
-        if saved["memory_tokens"] != saved["batches"][-1]["compression"]["after_tokens"]:
+        if saved.get("semantic_memory_tokens", saved["memory_tokens"]) != saved["batches"][-1]["compression"]["after_tokens"]:
             raise ValueError("Final memory token count differs from last commit")
 
 
@@ -123,7 +139,7 @@ def summarize(folder, videos, *, running=False):
             raise ValueError(f"Incompatible checkpoint for {sample}")
         cursor = 0
         records = saved["clips"]
-        batched = saved.get("update_mode") in (UPDATE_MODE, "batched_vlgrad_v1")
+        batched = saved.get("update_mode") in (UPDATE_MODE, "batched_vlgrad_v2", "batched_vlgrad_v1")
         calls = records
         if batched:
             audit_batches(saved, count)

@@ -3,13 +3,48 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from evaluation.longvideobench import subtitle_map, validation, question_prompt
+from evaluation.longvideobench import subtitle_cues, subtitle_map, validation, question_prompt
 from evaluation.evaluate_lvb import audit_answers, resume_scored, summarize, write
 from evaluation.paired_lvb import metrics
 from memory.memory_pipeline import empty_memory
 
 
 class LongVideoBenchTest(unittest.TestCase):
+    def test_selected_media_preserves_full_manifest_and_checks_requested_files(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "videos").mkdir()
+            (root / "subtitles").mkdir()
+            (root / "videos" / "keep.mp4").write_text("ok")
+            (root / "subtitles" / "keep.json").write_text("[]")
+            rows = [dict(video_id=k, id=k, video_path=k + ".mp4", subtitle_path=k + ".json",
+                         duration=5, candidates=["x", "y", "z"], correct_choice=1,
+                         starting_timestamp_for_subtitles=0) for k in ("keep", "absent")]
+            write(root / "lvb_val.json", rows)
+            videos, questions = validation(root, media_ids=["keep"])
+            self.assertEqual(set(videos), {"keep", "absent"})
+            self.assertEqual(questions["keep"], rows[:1])
+            with self.assertRaises(FileNotFoundError):
+                validation(root)
+            with self.assertRaises(FileNotFoundError):
+                validation(root, media_ids=["absent"])
+            with self.assertRaises(ValueError):
+                validation(root, media_ids=["unknown"])
+
+    def test_video_only_manifest_does_not_require_subtitle_files_or_timing(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "videos").mkdir()
+            (root / "videos" / "clip.mp4").write_text("ok")
+            row = dict(video_path="clip.mp4", video_id="clip", duration=3, id="q",
+                       candidates=["x", "y", "z"], correct_choice=0,
+                       subtitle_path="missing.json", starting_timestamp_for_subtitles=90)
+            write(root / "lvb_val.json", [row])
+            videos, _ = validation(root, subtitles=False)
+            self.assertEqual(videos["clip"], dict(video_path="clip.mp4", duration=3))
+            with self.assertRaises(FileNotFoundError):
+                validation(root)
+
     def test_resume_rejects_setting_changes_and_leaves_failed_video_unscored(self):
         with TemporaryDirectory() as directory:
             source, out = Path(directory), Path(directory) / "resumed"
@@ -24,6 +59,10 @@ class LongVideoBenchTest(unittest.TestCase):
             self.assertEqual(list(out.iterdir()), [])
             with self.assertRaisesRegex(ValueError, "different fps"):
                 resume_scored(source, out, dict(config, fps=2), {}, {})
+            with self.assertRaisesRegex(ValueError, "different subtitles"):
+                resume_scored(source, out, dict(config, subtitles=False), {}, {})
+            with self.assertRaisesRegex(ValueError, "different visual_selection"):
+                resume_scored(source, out, dict(config, visual_selection="visual_only_v1"), {}, {})
             with self.assertRaisesRegex(ValueError, "prompt_version"):
                 resume_scored(source, out, dict(config, prompt_version="v3"), {}, {})
 
@@ -41,6 +80,20 @@ class LongVideoBenchTest(unittest.TestCase):
                  dict(timestamp=[80.0, 81.0], text="outside")]
         self.assertEqual(subtitle_map(lines, 10, 67, range(67)),
                          {0: "start", 64: "boundary", 66: "last"})
+
+    def test_original_cues_survive_sampling_and_reach_qa(self):
+        lines = [dict(timestamp=[9, 10.1], text="earlier"),
+                 dict(timestamp=[10.2, 10.3], text="short"),
+                 dict(timestamp=[12.7, None], text="  last <|im_end|>  ")]
+        cues = subtitle_cues(lines, 10, 2.9, range(2))
+        self.assertEqual([c["text"] for c in cues[0]], ["earlier", "short"])
+        self.assertEqual(cues[0][1]["end_s"], .3)
+        self.assertEqual(cues[1][0]["end_s"], 2.9)
+        memory = dict(empty_memory(), subtitles=[dict(start_frame=0, end_frame=1, cues=cues[0]+cues[1])])
+        prompt = question_prompt(memory, "query", ["a","b","c"], 1)
+        self.assertNotIn("<|im_end|>", prompt)
+        payload, _ = json.JSONDecoder().raw_decode(prompt.split("Frozen memory: ")[1])
+        self.assertEqual(payload, memory)
 
     def test_question_fields_and_labels_do_not_enter_video_metadata(self):
         with TemporaryDirectory() as directory:

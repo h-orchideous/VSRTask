@@ -6,15 +6,19 @@ and frame order. No reference answers enter here.
 """
 from copy import copy
 import json
+import re
 
 from memory.memory_pipeline import coverage_choices
+from memory import layered
 from evaluation.temporal_qa import allowed_answers, cited_places, order_costs
 
 # Fixed field order follows DECISION_FORMAT. The dictionaries keyed by names
 # are open-ended. A list of observations may contain any number of changes.
 FIELDS = {
+    "layers": layered.LEVELS,
     "gradient": ("coverage", "feedback", "evidence"),
     "sighting": ("frame", "fact"),
+    "scene_span": ("frame", "scene"),
     "decision": ("coverage", "reason", "global_summary", "change_log", "scenes"),
     "scene": ("description", "events", "entities"),
     "event": ("id", "start_frame", "end_frame", "event", "phases"),
@@ -31,9 +35,10 @@ FIELDS = {
     "protection": ("scene", "keep_entities", "keep_events"),
 }
 MAP = {"scenes": "scene", "entities": "entity", "phases": "phase"}
-ARRAY = {"evidence": "sighting", "change_log": "change", "events": "event",
+ARRAY = {"evidence": "sighting", "scene_spans": "scene_span", "change_log": "change", "events": "event",
          "observations": "observation", "sightings": "citation", "compress": "short_scene", "protect": "protection",
          "keep_entities": None, "keep_events": None, "ordinary_entities": None, "ordinary_events": None}
+TERMINAL = ("done", "event_loop", "misplaced_spans", "brace_loop")
 
 
 def repeated_sentence_suffix(text):
@@ -89,6 +94,12 @@ class Prefix:
             self.enough = data.get("enough")
             self.budget_met = False
         self.allowed = data.get("evidence_frames")
+        self.anchors = data.get("anchors")
+        self.scene_timeline = data.get("scene_timeline", False)
+        self.allow_span_repair = data.get("allow_span_repair", False)
+        self.closed_scenes = False
+        self.layered = data.get("layered", False)
+        self.gaps = layered.clip_gaps(data.get("vlgrads", ())) if self.layered else set()
         self.mode = "value"
         self.buf = ""
         self.space = 0
@@ -107,6 +118,15 @@ class Prefix:
                 if e["start_frame"] <= frame <= e["end_frame"]]
 
     def _fields(self, kind, row):
+        if kind == "layers" and self.root == "decision" and self.layered and self.prior:
+            return [k for k in layered.REVIEW_FIELDS if k not in row][:1]
+        if self.layered and kind in ("gradient", "decision", "sighting"):
+            fields = {"gradient": ("evidence", "feedback", "layers", "coverage"),
+                      "sighting": ("frame", "end_frame", "fact", "context"),
+                      "decision": ("reason", "layers", "coverage", "global_summary", "scenes", "scene_spans")}
+            return [k for k in fields[kind] if k not in row][:1]
+        if kind == "decision" and self.scene_timeline:
+            return [k for k in ("coverage", "reason", "global_summary", "scenes", "scene_spans") if k not in row][:1]
         if self.root == "review" and kind == "short_scene":
             fields = ("scene", "sentence", "ordinary_entities", "ordinary_events")
             return [key for key in fields if key not in row][:1]
@@ -122,8 +142,21 @@ class Prefix:
     def _strings(self, kind, row, key):
         if self.mode == "key":
             return self._fields(kind, row) if kind in FIELDS else None
+        if kind == "layers" and key in layered.LEVELS:
+            if not self.prior and (key == "scene" or key in self.gaps):
+                return ("GAP",)
+            if key in self.gaps:
+                return ("GAP", "COVERED", "UNCERTAIN")
+            if not self.prior:
+                return ("GAP", "ABSENT", "UNCERTAIN")
+            return layered.LABELS
+        if self.layered and key == "coverage":
+            return layered.choices(row["layers"], self.prior)
         if key == "coverage":
             return coverage_choices(self.prior)
+        if kind == "scene_span" and key == "scene":
+            names = dict.fromkeys([*self.prior, *self._scope("decision")["scenes"]])
+            return [json.dumps(k, ensure_ascii=False)[1:-1] for k in names]
         if kind == "event" and key == "id":
             # A permanent ID can only revise an event already in this scene.
             # Offer one fresh local handle at a time, with no event count limit.
@@ -161,6 +194,19 @@ class Prefix:
 
     def _numbers(self, kind, row):
         first, last = self.start, self.end
+        if kind == "sighting" and (self.anchors or self.layered):
+            evidence = self._scope("evidence")
+            if evidence:
+                first = evidence[-1].get("end_frame", evidence[-1]["frame"]) + 1
+            if self.layered and "frame" in row:
+                first = row["frame"]
+            if self.anchors:
+                last = next(f for f in self.anchors if f >= first)
+        if kind == "scene_span":
+            spans = self._scope("scene_spans")
+            if not spans:
+                return (str(first),)
+            first = spans[-1]["frame"] + 1
         if kind == "phase":
             parent = self._scope("event")
             first, last = parent["start_frame"], parent["end_frame"]
@@ -168,9 +214,13 @@ class Prefix:
         return tuple(str(i) for i in domain if self.allowed is None or i in self.allowed)
 
     def _can_close(self, kind, row):
+        if kind == "evidence" and self.anchors:
+            return bool(row) and row[-1]["frame"] == self.end
+        if kind == "scene_spans":
+            return bool(row)
         if kind == "scenes":
             root = self._scope("decision")
-            if self._skip() or (self.prior and (root["change_log"] or root["global_summary"].strip())):
+            if self._skip() or (self.prior and (root.get("change_log") or root["global_summary"].strip())):
                 return True
             # read_scenes drops unchanged descriptions. An echo cannot be
             # the only edit. Allow a following scene instead of forcing the
@@ -207,9 +257,27 @@ class Prefix:
         if kind == "events" and repeated_event_cycle(row, self.owners):
             self.mode = "event_loop"
 
+    def decoded_json(self, text):
+        """Mirror the grammar's single missing brace in the full decoded string."""
+        if self.closed_scenes:
+            text, count = re.subn(r'(}\s*)(,\s*"scene_spans"\s*:)', r'\1}\2', text)
+            if count != 1:
+                raise ValueError("Ambiguous scene_spans boundary")
+        return json.loads(text)
+
     def _finish_string(self, value):
         kind, row, key = self.stack[-1]
         if self.is_key:
+            if self.scene_timeline and kind == "scenes" and value.strip() == "scene_spans":
+                # On retry, recover a missing '}' only after a complete scene.
+                # The model still generates every span under the normal constraints.
+                if self.allow_span_repair and value == "scene_spans" and row and self._can_close(kind, row):
+                    self.stack.pop()
+                    self._store(row)
+                    self.closed_scenes = True
+                    return self._finish_string(value)
+                self.mode = "misplaced_spans"
+                return True
             if kind in MAP and value.strip() in FIELDS["decision"]:
                 return False
             if not value.strip() or value in row:
@@ -222,14 +290,14 @@ class Prefix:
                     return False
                 if any(e["id"] == value for e in self._scope("events")):
                     return False
-            if key != "description" and not value.strip():
+            if key not in ("description", "context") and not value.strip():
                 if key != "global_summary" or not (self.prior or self._skip()):
                     return False
             self._store(value)
         return True
 
     def _char(self, ch):
-        if self.mode == "event_loop":
+        if self.mode in TERMINAL and self.mode != "done":
             return True  # Finish this tokenizer token. The entire attempt will be discarded.
         if self.mode == "string":
             if (not self.is_key and self.stack[-1][2] == "sentence" and
@@ -253,8 +321,12 @@ class Prefix:
             elif ord(ch) < 32:
                 return False
             self.buf += ch
+            if (not self.is_key and ch == "}" and len(self.buf) >= 8
+                    and self.buf[-32:].replace(" ", "").endswith("}" * 8)):
+                self.mode = "brace_loop"
+                return True
             if (not self.is_key and self.stack[-1][2] in
-                    ("feedback", "fact", "reason", "global_summary", "event", "summary", "description", "change")
+                    ("feedback", "fact", "context", "reason", "global_summary", "event", "summary", "description", "change")
                     and repeated_sentence_suffix(self.buf)):
                 self.close_repeat = True
             return self.options is None or any(v.startswith(self.buf) for v in self.options)
@@ -288,6 +360,11 @@ class Prefix:
                 return True
             if kind == "sightings" and len(row) >= len(self.timeline):
                 return False
+            if kind == "scene_spans" and row and row[-1]["frame"] >= max(self.allowed or (self.end,)):
+                return False
+            if (kind == "evidence" and (self.anchors or self.layered) and row
+                    and row[-1].get("end_frame", row[-1]["frame"]) == self.end):
+                return False
             if kind == "protect" and len(row) >= len(self.candidates):
                 return False
             if kind == "compress" and (self.budget_met or len(row) >= len(self.candidates)):
@@ -304,6 +381,8 @@ class Prefix:
             self.mode = "value" if kind in ARRAY else "key"
         if self.mode == "value":
             target = self.root if not kind else ARRAY.get(kind) or MAP.get(kind)
+            if self.layered and kind in ("gradient", "decision") and key == "layers":
+                target = "layers"
             if target is None and key in (*MAP, *ARRAY):
                 target = key
             if target:
@@ -350,7 +429,7 @@ class JsonGreedy:
     def __call__(self, input_ids, scores):
         if len(scores) != 1:
             raise ValueError("Structured generation requires a single greedy sequence")
-        if self.parser.mode in ("done", "event_loop"):
+        if self.parser.mode in TERMINAL:
             selected = self.eos
         else:
             selected = self._choose(scores[0])
@@ -390,6 +469,6 @@ class BatchedJsonGreedy:
             # generate pads early finishers. Never parse those padding tokens.
             if not self.finished[i]:
                 self.lengths[i] += 1
-                self.finished[i] = row.parser.mode in ("done", "event_loop")
+                self.finished[i] = row.parser.mode in TERMINAL
             row(input_ids[i:i+1], scores[i:i+1])
         return scores

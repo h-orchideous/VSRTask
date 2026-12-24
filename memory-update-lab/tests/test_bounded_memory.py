@@ -103,12 +103,28 @@ class BudgetTest(unittest.TestCase):
 
     def test_unattainable_limit_never_tears_a_commit(self):
         m = history()
+        m.data["subtitles"] = [dict(start_frame=0, end_frame=63, cues=[])]
         original = deepcopy(m.__dict__)
         model = MockModel(1, [[], []])
         with self.assertRaises(MemoryCapacityError):
             publish_batch(model,m,dict(coverage="PARTIALLY_COVERED",reason="new",
-                                       global_summary="Extended tour."),64,127,1)
+                                       global_summary="Extended tour."),64,127,1,
+                          subtitle_clips=[dict(start_frame=64, end_frame=127, cues=[])])
         self.assertEqual(m.__dict__,original)
+
+    def test_compression_keeps_original_subtitles_outside_semantic_limit(self):
+        m = history()
+        old = dict(start_frame=0, end_frame=63, cues=[dict(start_s=1, end_s=3, text="quote " * 200)])
+        new = dict(start_frame=64, end_frame=127, cues=[dict(start_s=67, end_s=69, text="next")])
+        m.data["subtitles"] = [old]
+        model = MockModel(1000, [[choice()]])
+        budget = model.count_tokens(history().data) - 20
+        _, stats, _ = publish_batch(model, m, dict(coverage="FULLY_COVERED", reason="same"),
+                                    64, 127, budget, subtitle_clips=[new])
+        self.assertTrue(stats["calls"])
+        self.assertLessEqual(stats["after_tokens"], budget)
+        self.assertGreater(model.count_tokens(m.data), budget)
+        self.assertEqual(m.data["subtitles"], [old, new])
 
     def test_revisit_of_a_one_sentence_scene(self):
         m = history()

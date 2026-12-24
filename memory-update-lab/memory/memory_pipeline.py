@@ -1,6 +1,7 @@
 """Structured, evidence-linked memory for a stream of video clips."""
 import json
 from copy import deepcopy
+from math import ceil, floor
 
 
 COVERAGE = ("FULLY_COVERED", "PARTIALLY_COVERED", "NOT_COVERED", "CONFLICT")
@@ -45,15 +46,72 @@ def observation_runs(observations):
         i = stop
 
 
+def semantic_memory(memory):
+    """Only the editable part goes through visual comparisons, edits and compression."""
+    result = {key: value for key, value in memory.items() if key != "subtitles"}
+    result["scenes"] = {name: {k: v for k, v in scene.items() if k not in ("time_ranges", "timeline", "subtitles")}
+                        for name, scene in memory["scenes"].items()}
+    return result
+
+
+def nearby_frames(cue):
+    """Both sides of a subsecond subtitle midpoint on the 1 fps grid."""
+    if cue["end_s"] - cue["start_s"] >= 1:
+        return ()
+    mid = (cue["start_s"] + cue["end_s"]) / 2
+    return (floor(mid), ceil(mid))
+
+
+def inline_cues(scene):
+    """Resolve scene-local subtitle IDs without giving QA two copies of the transcript."""
+    if "subtitles" not in scene or "timeline" not in scene:
+        return scene
+    view = scene.copy()
+    cues = view.pop("subtitles")
+    timeline = []
+    for item in scene["timeline"]:
+        row = item.copy()
+        row["cues"] = [cues[i] for i in row.pop("subtitle_ids")]
+        timeline.append(row)
+    view["timeline"] = timeline
+    return view
+
+
+def qa_timeline(scene, available):
+    """Derive short-cue neighbours only for QA, including across a scene or batch cut."""
+    rows = []
+    for row in scene["timeline"]:
+        if "subtitles" in row:
+            cues = []
+            for cue in row["subtitles"]:
+                pair = sorted(available.intersection(nearby_frames(cue)))
+                cues.append(dict(cue, nearby_frames=pair) if len(pair) == 2 else cue)
+            row = dict(row, subtitles=cues)
+        rows.append(row)
+    return rows
+
+
+def timeline_view(memory):
+    """Project scene subtitles without modifying the saved timeline or entity records."""
+    scenes = {}
+    available = {f for scene in memory["scenes"].values() for row in scene.get("timeline", ())
+                 for f in range(row["start_frame"], row["end_frame"] + 1)}
+    for place, scene in memory["scenes"].items():
+        scenes[place] = dict(inline_cues(scene))
+        if any("subtitles" in row for row in scene.get("timeline", ())):
+            scenes[place]["timeline"] = qa_timeline(scene, available)
+    return dict(memory, scenes=scenes)
+
+
 def model_memory(memory):
     """Build a read-only view. Keep the full per-frame evidence in the checkpoint."""
-    scenes = {}
-    for place, scene in memory["scenes"].items():
-        entities = {}
-        for name, entity in scene["entities"].items():
-            entities[name] = dict(entity, observations=list(observation_runs(entity["observations"])))
-        scenes[place] = dict(scene, entities=entities)
-    return dict(memory, scenes=scenes)
+    view = timeline_view(memory)
+    for scene in view["scenes"].values():
+        scene["entities"] = {
+            name: dict(entity, observations=list(observation_runs(entity["observations"])))
+            for name, entity in scene["entities"].items()
+        }
+    return view
 
 
 def compact_json(value):
@@ -62,7 +120,7 @@ def compact_json(value):
 
 def memory_text(memory):
     """Exact memory payload sent to the model, including in frozen-memory QA."""
-    return compact_json(model_memory(memory))
+    return compact_json(model_memory(memory)).replace("<|", "\\u003c|")
 
 
 def identifier(value):
@@ -338,7 +396,8 @@ class Memory:
                     if "event_id" in obs:
                         obs = dict(obs, event_id=ids[key, obs["event_id"]])
                     entity["observations"].append(obs)
-        data["change_log"].extend(sorted(delta["change_log"], key=lambda row: row["frame"]))
+        if delta["change_log"]:
+            data["change_log"].extend(sorted(delta["change_log"], key=lambda row: row["frame"]))
         self.data = data
         self.last_event = previous_event
         self.last_frame = end
