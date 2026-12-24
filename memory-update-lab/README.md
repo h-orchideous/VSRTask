@@ -1,5 +1,13 @@
 # Memory Update Lab
 
+## V6 · LongVideoBench-L
+
+[实验记录、版本差异与复现命令](docs/v6-longvideobench-l.md) · [构建记忆](evaluation/v6_capture.py) · [冻结问答](evaluation/v6_qa.py)
+
+独立入口 `evaluation.v6_qa` 默认使用 R2。本机固定 31 条视频的调优结果为 69/93（74.19%）。V6 使用 4 秒窗口保存视觉描述与字幕，按问题检索。
+
+## V5 及原有评测入口
+
 默认模型为 **Qwen3.5-9B-AWQ-4bit**，首段单独建记忆，之后每批最多处理 4 个连续片段。长边上限 512，语义记忆上限 2,964 tokens，LongVideoBench 的字幕原文单独计量。[历史测评索引](results/README.md) 保留了切换默认版本前的完整记录。
 
 ## 项目目录

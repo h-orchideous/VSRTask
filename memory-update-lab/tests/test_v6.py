@@ -99,3 +99,43 @@ class TestEvidence(unittest.TestCase):
             write(f, dict(example=2))
             with self.assertRaisesRegex(ValueError, "changed"):
                 score(folder, folder, ["test"], {"test": [q]})
+
+
+class TestFocus(unittest.TestCase):
+    def test_copied_times_and_quote_variants(self):
+        from memory.v6_focus import Focus
+
+        memory = dict(scenes={})
+        v6.publish(
+            memory["scenes"],
+            [row(0, 3, "At 245s, a green shirt."), row(4, 7, "At 5s, a blue shirt.")],
+            {1: [dict(start_s=1, end_s=2, text="We produce new records each day.")]},
+        )
+        index = Focus(memory)
+        self.assertEqual(index.align("we produced new records each day"), [0])
+        self.assertNotIn("245s", index.render([0]))
+        self.assertIn("5s", index.render([1]))
+        self.assertIn("245s", memory["scenes"]["0"]["fact"])
+
+    def test_separate_events_and_subtitle_options(self):
+        from memory.v6_focus import Focus
+
+        memory = dict(scenes={})
+        v6.publish(
+            memory["scenes"],
+            [row(0, 3, "chair"), row(4, 7, "table"), row(8, 11, "chair")],
+            {
+                0: [dict(start_s=0, end_s=1, text="winter has just arrived")],
+                9: [dict(start_s=9, end_s=10, text="the garden is green again")],
+            },
+        )
+        index = Focus(memory)
+        method, ids = index.select(
+            "Which words?",
+            ["winter has just arrived", "the garden is green again", "no"],
+        )
+        self.assertEqual(method, "option_quotes")
+        self.assertEqual(ids, [0, 1, 2])
+        self.assertIn("8-11s", index.render(ids))
+        self.assertIn("the garden is green again", index.render(ids))
+        self.assertEqual(index.render(ids).count("chair"), 1)
